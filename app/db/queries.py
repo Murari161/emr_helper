@@ -395,6 +395,8 @@ async def record_message(
     content: str,
     retrieved_chunk_ids: list[UUID] | None = None,
     outcome: str | None = None,
+    first_words_ms: int | None = None,
+    response_ms: int | None = None,
 ) -> UUID:
     """Persist a user or assistant message. Returns the new message id.
 
@@ -404,12 +406,18 @@ async def record_message(
     `outcome` (assistant turns only) is one of the constants in
     app/rag/fallback.py — 'answered', 'not_in_manual', 'off_topic', ... It is
     what makes the `question_log` view usable as a documentation-gap list.
+
+    `first_words_ms` / `response_ms` (assistant turns only): how long the
+    person waited for the first words of the reply and for all of it, in
+    milliseconds from when work on the question began. `question_log` shows
+    them in seconds.
     """
     chunk_ids_json = json.dumps([str(cid) for cid in (retrieved_chunk_ids or [])])
     sql = """
         WITH new_msg AS (
-            INSERT INTO messages (conversation_id, role, content, retrieved_chunk_ids, outcome)
-            VALUES ($1, $2, $3, $4::jsonb, $5)
+            INSERT INTO messages (conversation_id, role, content, retrieved_chunk_ids, outcome,
+                                  first_words_ms, response_ms)
+            VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7)
             RETURNING id
         ),
         touch AS (
@@ -421,7 +429,9 @@ async def record_message(
     """
     pool = await get_pool()
     async with pool.acquire() as conn:
-        return await conn.fetchval(sql, conversation_id, role, content, chunk_ids_json, outcome)
+        return await conn.fetchval(
+            sql, conversation_id, role, content, chunk_ids_json, outcome, first_words_ms, response_ms
+        )
 
 
 async def record_feedback(

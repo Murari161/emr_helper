@@ -215,6 +215,11 @@ CREATE TABLE IF NOT EXISTS messages (
     -- 'not_in_manual', 'off_topic', 'clinical', 'patient_data',
     -- 'about_assistant', 'filler', 'error' (see app/rag/fallback.py).
     outcome               text,
+    -- Assistant turns only: milliseconds from when work on the question began
+    -- until the first words of the reply appeared, and until all of it had
+    -- (the same for fixed replies, which appear all at once).
+    first_words_ms        integer,
+    response_ms           integer,
     created_at            timestamptz NOT NULL DEFAULT now()
 );
 
@@ -223,14 +228,18 @@ CREATE INDEX IF NOT EXISTS messages_conversation
 
 -- question_log — one row per answered turn: who asked what, and how it was
 -- handled. `WHERE outcome = 'not_in_manual'` is the documentation-gap list.
--- Databases created before the `outcome` column existed get both the column
--- and this view from app/db/pool.py at startup (same statements).
+-- first_words_s / response_s: how long the person waited, in seconds (empty
+-- for replies saved before response times were recorded, 2026-11-19).
+-- Databases created before these columns existed get the columns and this
+-- view from app/db/pool.py at startup (same statements).
 CREATE OR REPLACE VIEW question_log AS
 SELECT a.created_at  AS asked_at,
        c.user_id,
        q.content     AS question,
        a.outcome,
-       a.content     AS answer
+       a.content     AS answer,
+       round(a.first_words_ms / 1000.0, 1) AS first_words_s,
+       round(a.response_ms / 1000.0, 1)    AS response_s
 FROM messages a
 JOIN conversations c ON c.id = a.conversation_id
 LEFT JOIN LATERAL (

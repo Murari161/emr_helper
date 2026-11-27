@@ -29,7 +29,7 @@ main() {
     tests/test_auth.py tests/test_access.py tests/test_admin.py tests/test_llm.py
     tests/test_fallback.py tests/test_figures.py tests/test_attribution.py
     tests/test_canonical.py tests/test_topics.py tests/test_callouts.py
-    tests/test_welcome.py tests/test_config.py
+    tests/test_welcome.py tests/test_config.py tests/test_response_time.py
   )
 
   local previous target

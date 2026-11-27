@@ -475,3 +475,19 @@ separate field and is never shown. Rejected: Qwen3.5-9B (returned nothing); gpt-
 worked and is the fallback.
 **Not yet tested:** the HTTPS certificate and the GitHub deployment (need the server and domain).
 **Validation:** `docker compose exec app pytest tests/test_llm.py tests/test_admin.py -v`.
+
+---
+
+## M14 — Response time saved with every reply (✅ done 2026-11)
+**Decision (project lead, 2026-11-19):** the test-facility pilot needs response times in the
+question log, to analyse alongside the questions and answers. 👍/👎 buttons were left out.
+**Where:** `app/db/schema.sql` and `app/db/pool.py` (two columns and the `question_log` view),
+`app/db/queries.py` (`record_message`), `app/main.py` (`_respond`, `_send_fixed_reply`).
+**What:** each reply is saved with `first_words_ms` (until its first words appeared) and
+`response_ms` (until all of it had), counted from when work on the question began. Fixed replies
+appear all at once, so the two are equal for them. `question_log` shows both in seconds
+(`first_words_s`, `response_s`); replies saved before this change have them empty. Until now the
+times were only in the app's log, which every update wipes.
+**Validation:** `docker compose exec app pytest tests/test_response_time.py -v`; then ask a
+question and run `docker compose exec db psql -U emr emr_helper -c "select asked_at, outcome,
+first_words_s, response_s from question_log order by asked_at desc limit 5;"`.

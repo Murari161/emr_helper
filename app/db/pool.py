@@ -67,13 +67,18 @@ async def get_pool() -> asyncpg.Pool:
 # statement is idempotent; keep them identical to their schema.sql twins.
 _MIGRATIONS = (
     "ALTER TABLE messages ADD COLUMN IF NOT EXISTS outcome text",
+    # Response times (2026-11-19). Added before the view, which reads them.
+    "ALTER TABLE messages ADD COLUMN IF NOT EXISTS first_words_ms integer",
+    "ALTER TABLE messages ADD COLUMN IF NOT EXISTS response_ms integer",
     """
     CREATE OR REPLACE VIEW question_log AS
     SELECT a.created_at  AS asked_at,
            c.user_id,
            q.content     AS question,
            a.outcome,
-           a.content     AS answer
+           a.content     AS answer,
+           round(a.first_words_ms / 1000.0, 1) AS first_words_s,
+           round(a.response_ms / 1000.0, 1)    AS response_s
     FROM messages a
     JOIN conversations c ON c.id = a.conversation_id
     LEFT JOIN LATERAL (

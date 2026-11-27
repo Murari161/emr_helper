@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from typing import Any
 from uuid import UUID
 
@@ -361,8 +362,10 @@ async def _respond(
     chose from a list).
 
     excluded: manuals this user may not be answered from (app/rag/access.py).
+
+    Every reply is saved with how long the person waited (`_t_req` is when
+    work on the question began).
     """
-    import time  # perf profiling (perf/latency-profiling branch)
     _t_req = time.perf_counter()
 
     # --- Retrieval (with a visible step) ---
@@ -392,7 +395,7 @@ async def _respond(
     _retrieval_s = time.perf_counter() - _t
 
     if retrieval_failed:
-        await _send_fixed_reply(fallback.ERROR_REPLY, fallback.ERROR, conv_id)
+        await _send_fixed_reply(fallback.ERROR_REPLY, fallback.ERROR, conv_id, started=_t_req)
         return
 
     # --- A task in a manual this user may not be answered from ---
@@ -401,7 +404,9 @@ async def _respond(
             "⏱ REQUEST TOTAL=%.2fs | restricted (%s) | query=%r",
             time.perf_counter() - _t_req, result.restricted_manual, query[:60],
         )
-        await _send_fixed_reply(access.restricted_reply(result.restricted_manual), access.RESTRICTED, conv_id)
+        await _send_fixed_reply(
+            access.restricted_reply(result.restricted_manual), access.RESTRICTED, conv_id, started=_t_req
+        )
         return
 
     # --- "X is not working": the Focal Person, plus X's steps to re-check ---
@@ -420,7 +425,7 @@ async def _respond(
                 time.perf_counter() - _t_req, len(trouble.options), outcome, query[:60],
             )
             await _send_fixed_reply(
-                reply, outcome, conv_id,
+                reply, outcome, conv_id, started=_t_req,
                 chunks=trouble.options, actions=_topic_actions(trouble.options),
             )
             return
@@ -434,7 +439,7 @@ async def _respond(
                 time.perf_counter() - _t_req, len(asked.options), query[:60],
             )
             await _send_fixed_reply(
-                asked.reply, fallback.CLARIFY, conv_id,
+                asked.reply, fallback.CLARIFY, conv_id, started=_t_req,
                 chunks=asked.options, actions=_topic_actions(asked.options),
             )
             return
@@ -456,7 +461,9 @@ async def _respond(
             time.perf_counter() - _t_req, _retrieval_s, time.perf_counter() - _t,
             result.top_vector, result.top_bm25, outcome, query[:60],
         )
-        await _send_fixed_reply(reply, outcome, conv_id, chunks=chunks, actions=_topic_actions(related))
+        await _send_fixed_reply(
+            reply, outcome, conv_id, started=_t_req, chunks=chunks, actions=_topic_actions(related)
+        )
         return
 
     # --- Streaming generation ---
@@ -465,10 +472,12 @@ async def _respond(
     generation_failed = False
     _t = time.perf_counter()
     _first_token_s: float | None = None
+    first_words_ms: int | None = None
     try:
         async for token in stream_answer(query, chunks):
             if _first_token_s is None:
                 _first_token_s = time.perf_counter() - _t
+                first_words_ms = _ms_since(_t_req)
             full_answer += token
             await assistant_msg.stream_token(token)
     except Exception:
@@ -537,6 +546,7 @@ async def _respond(
 
     # --- Persist assistant turn ---
     if conv_id is not None:
+        response_ms = round(_total_s * 1000)
         try:
             await queries.record_message(
                 conversation_id=conv_id,
@@ -544,6 +554,10 @@ async def _respond(
                 content=full_answer,
                 retrieved_chunk_ids=[c["id"] for c in chunks],
                 outcome=outcome,
+                # No words streamed (generation failed at once): the reply
+                # appeared all at once, at the end.
+                first_words_ms=response_ms if first_words_ms is None else first_words_ms,
+                response_ms=response_ms,
             )
         except Exception:
             log.exception("Failed to persist assistant message")
@@ -565,18 +579,27 @@ async def _classified_reply(query: str, excluded: list[str]) -> tuple[str, str]:
     return reply, outcome
 
 
+def _ms_since(started: float) -> int:
+    """Milliseconds since `started`, a time.perf_counter() reading."""
+    return round((time.perf_counter() - started) * 1000)
+
+
 async def _send_fixed_reply(
     reply: str,
     outcome: str,
     conv_id: UUID | None,
     *,
+    started: float | None = None,
     chunks: list[dict[str, Any]] | None = None,
     actions: list[cl.Action] | None = None,
 ) -> None:
-    """Send one of the fixed replies and persist it with its outcome."""
+    """Send one of the fixed replies and persist it with its outcome and how
+    long the person waited (`started`: when work on the question began). A
+    fixed reply appears all at once, so its first words and its end coincide."""
     await cl.Message(content=reply, actions=actions or []).send()
     if conv_id is None:
         return
+    waited_ms = None if started is None else _ms_since(started)
     try:
         await queries.record_message(
             conversation_id=conv_id,
@@ -584,6 +607,8 @@ async def _send_fixed_reply(
             content=reply,
             retrieved_chunk_ids=[c["id"] for c in (chunks or [])],
             outcome=outcome,
+            first_words_ms=waited_ms,
+            response_ms=waited_ms,
         )
     except Exception:
         log.exception("Failed to persist assistant message")
@@ -591,6 +616,7 @@ async def _send_fixed_reply(
 
 @cl.on_message
 async def on_message(message: cl.Message) -> None:
+    started = time.perf_counter()
     user_query = (message.content or "").strip()
     if not user_query:
         return
@@ -614,7 +640,7 @@ async def on_message(message: cl.Message) -> None:
 
     # --- Short-circuit conversational filler -----------------------------
     if fallback.is_chitchat(user_query):
-        await _send_fixed_reply(_FILLER_REPLY, fallback.FILLER, conv_id)
+        await _send_fixed_reply(_FILLER_REPLY, fallback.FILLER, conv_id, started=started)
         return
 
     await _respond(user_query, conv_id, excluded=excluded)
